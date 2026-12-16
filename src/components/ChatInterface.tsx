@@ -10,7 +10,41 @@ import { dict, type Lang } from "@/lib/i18n";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 
-const WEBHOOK_URL = "https://n8n.lbtawreed.online/webhook/60ec1b41-1707-4a3b-a87b-e20e6f43295c";
+import { AskError, failureOf, failureText, reasonOf } from "@/lib/failure";
+
+const isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+const WEBHOOK_URL = isLocal
+  ? "http://localhost:5680/webhook/tawreed-ksa-chat"
+  : "https://n8n.lbtawreed.online/webhook/tawreed-ksa-chat";
+const STATUS_URL = WEBHOOK_URL.replace(/tawreed-ksa-chat$/, "tawreed-ksa-status");
+const POLL_MS = 3000;
+const MAX_WAIT_MS = 18 * 60 * 1000;
+
+// Asks the agent in async mode: n8n replies at once with a jobId, then the answer is
+// fetched from the status webhook. This keeps every request under Cloudflare's
+// 100-second limit. If the workflow answers directly (no jobId), that answer is used.
+async function askAgent(body: FormData): Promise<any> {
+  body.set("async", "1");
+  const res = await fetch(WEBHOOK_URL, { method: "POST", body }).catch(() => { throw new AskError("offline"); });
+  if (!res.ok) throw new AskError("unavailable");
+  const first = await res.json();
+  if (!first?.jobId) return first;
+  const deadline = Date.now() + MAX_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, POLL_MS));
+    let job: any;
+    try {
+      const st = await fetch(`${STATUS_URL}?job=${encodeURIComponent(first.jobId)}`, { cache: "no-store" });
+      if (!st.ok) continue;
+      job = await st.json();
+    } catch {
+      continue; // transient network error: keep polling
+    }
+    if (job?.status === "done") return job.result ?? {};
+    if (job?.status === "error" || job?.status === "not_found") throw new AskError(failureOf(String(job?.error ?? "")));
+  }
+  throw new AskError("timeout");
+}
 
 type Doc = { name: string; url: string };
 type Msg = {
@@ -59,8 +93,8 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
         `Reply ONLY in ${lang === "ar" ? "Arabic (العربية)" : lang === "fr" ? "French (Français)" : "English"}. Do not switch languages.`
       );
 
-      const res = await fetch(WEBHOOK_URL, { method: "POST", body: formData });
-      const data = await res.json();
+      const data = await askAgent(formData);
+      if (!String(data?.output || data?.response || "").trim()) throw new AskError("empty");
       setMessages((m) => [
         ...m,
         {
@@ -70,8 +104,8 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
           docs: data.documents || [],
         },
       ]);
-    } catch {
-      setMessages((m) => [...m, { id: crypto.randomUUID(), sender: "bot", text: t.error }]);
+    } catch (err) {
+      setMessages((m) => [...m, { id: crypto.randomUUID(), sender: "bot", text: failureText[lang][reasonOf(err)] }]);
     } finally {
       setSending(false);
     }
@@ -85,14 +119,13 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
 
     // Rebuild FormData cleanly on each execution path to avoid cumulative mutations
     const formData = new FormData();
-    formData.append("file", blob, "audio.webm");
+    formData.append("file0", blob, "audio.webm");
     formData.append("sessionId", sessionId.current);
     formData.append("language", lang);
 
     try {
-      const res = await fetch(WEBHOOK_URL, { method: "POST", body: formData });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await askAgent(formData);
+      if (!String(data?.output || data?.response || "").trim()) throw new AskError("empty");
       setMessages((m) => [
         ...m,
         {
@@ -106,7 +139,7 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
       console.error("[voice] upload failed", err);
       setMessages((m) => [
         ...m,
-        { id: crypto.randomUUID(), sender: "bot", text: t.error, retry: () => sendAudio(blob, true) },
+        { id: crypto.randomUUID(), sender: "bot", text: failureText[lang][reasonOf(err)], retry: () => sendAudio(blob, true) },
       ]);
     } finally {
       setSending(false);

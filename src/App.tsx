@@ -24,27 +24,13 @@ const App = () => {
 
     if (isStandalone) return;
 
+    // Show the button straight away: browsers without an install prompt
+    // (iPhone Safari, Firefox) get the manual steps when it is clicked.
+    setShowInstall(true);
+
     const handler = (e: any) => {
       e.preventDefault();
       setDeferredPrompt(e);
-     useEffect(() => {
-  const isStandalone =
-    window.matchMedia("(display-mode: standalone)").matches ||
-    (window.navigator as any).standalone === true;
-
-  if (!isStandalone) {
-    setShowInstall(true);
-  }
-
-  const handler = (e: any) => {
-    e.preventDefault();
-    setDeferredPrompt(e);
-  };
-
-  window.addEventListener("beforeinstallprompt", handler);
-
-  return () => window.removeEventListener("beforeinstallprompt", handler);
-}, []);
     };
 
     window.addEventListener("beforeinstallprompt", handler);

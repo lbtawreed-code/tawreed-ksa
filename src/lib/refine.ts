@@ -39,7 +39,7 @@ const MONEY_LABEL = /value|amount|budget|price|cost|currency|قيمة|القيم
 const AMOUNT = /[\d٠-٩]|مليون|ملايين|مليار|ألف|آلاف|million|billion|thousand|milliard|\bmille\b/i;
 const CURRENCY = /[$€£¥]|ل\.?\s?ل|\bL\.?\s?L\b|ليرة|ليرات|دولار|يورو|(?:^|\s)ين(?:\s|$)|جنيه|درهم|ريال|دينار|فرنك|يوان|(?:^|[^a-z])(?:LBP|USD|EUR|GBP|JPY|CHF|CNY|AED|SAR|KWD|QAR|EGP|TRY|CAD|AUD)|dollars?|euros?|pounds?|livres?|\byens?\b|francs?/i;
 
-// An amount with no currency can't be compared with the legal ceilings.
+// An amount with no currency can't be compared with the legal ceilings. KSA answers work in riyals only.
 export function needsCurrency(label: string, value: string): boolean {
   return MONEY_LABEL.test(label) && AMOUNT.test(value) && !/[%٪]/.test(value) && !CURRENCY.test(value);
 }
@@ -66,7 +66,7 @@ export const helperText: Record<Lang, {
     missing: "Details that could change the answer", missingHint: "Optional. Fill in what you know.",
     heading: "Additional details:", type: "Type your answer", ask: "Ask this question", original: "Ask it as I wrote it", close: "Close",
     failed: "The helper isn't available right now. You can still send your question as it is.",
-    whichCurrency: "Which currency?", currencies: ["SAR", "USD", "EUR"],
+    whichCurrency: "Add the currency:", currencies: ["SAR"],
   },
   ar: {
     button: "تحسين سؤالي", short: "تحسين", title: "تحسين سؤالي", loading: "جارٍ قراءة سؤالك…",
@@ -74,7 +74,7 @@ export const helperText: Record<Lang, {
     missing: "تفاصيل قد تغيّر الإجابة", missingHint: "اختيارية. املأ ما تعرفه منها.",
     heading: "تفاصيل إضافية:", type: "اكتب إجابتك", ask: "إرسال هذا السؤال", original: "إرسال السؤال كما كتبته", close: "إغلاق",
     failed: "المساعدة في الصياغة غير متاحة حالياً. يمكنك إرسال سؤالك كما هو.",
-    whichCurrency: "بأي عملة؟", currencies: ["ريال سعودي", "دولار أميركي", "يورو"],
+    whichCurrency: "أضف العملة:", currencies: ["ريال سعودي"],
   },
   fr: {
     button: "Améliorer ma question", short: "Améliorer", title: "Améliorer ma question", loading: "Lecture de votre question…",
@@ -82,6 +82,6 @@ export const helperText: Record<Lang, {
     missing: "Précisions susceptibles de changer la réponse", missingHint: "Facultatif. Indiquez ce que vous savez.",
     heading: "Précisions :", type: "Votre réponse", ask: "Poser cette question", original: "Envoyer ma version", close: "Fermer",
     failed: "L'aide à la rédaction n'est pas disponible pour le moment. Vous pouvez envoyer votre question telle quelle.",
-    whichCurrency: "Dans quelle devise ?", currencies: ["SAR", "USD", "EUR"],
+    whichCurrency: "Ajouter la devise :", currencies: ["SAR"],
   },
 };

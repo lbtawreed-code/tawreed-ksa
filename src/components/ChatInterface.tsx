@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Send, House, Sparkles, Mic, Square, FileText, ArrowRight, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Send, House, Sparkles, Mic, Square, FileText, RefreshCw, AlertTriangle, MessageSquarePlus, Trash2, WandSparkles } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import mascotFace from "@/assets/etimad-mascot.png";
@@ -8,7 +8,8 @@ import mofLogo from "@/assets/mof.jpg";
 import logoAr from "@/assets/etimad.png";
 import { dict, type Lang } from "@/lib/i18n";
 import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { QuestionHelper } from "@/components/QuestionHelper";
+import { helperText, recentTurns } from "@/lib/refine";
 
 import { AskError, failureOf, failureText, reasonOf } from "@/lib/failure";
 
@@ -17,7 +18,35 @@ const WEBHOOK_URL = isLocal
   ? "http://localhost:5680/webhook/tawreed-ksa-chat"
   : "https://n8n.lbtawreed.online/webhook/tawreed-ksa-chat";
 const STATUS_URL = WEBHOOK_URL.replace(/tawreed-ksa-chat$/, "tawreed-ksa-status");
+const REFINE_URL = WEBHOOK_URL.replace(/tawreed-ksa-chat$/, "tawreed-ksa-refine");
 const POLL_MS = 3000;
+// The agent reads only the last KEPT_QUESTIONS answered questions of a conversation as context.
+// Keep this equal to the LIMIT of the "Earlier Chat Messages" node in the TAWREED KSA workflow.
+const KEPT_QUESTIONS = 6;
+
+const contextNotice = {
+  ar: {
+    title: "تنبيه: سياق المحادثة محدود",
+    body: (from: number, to: number, kept: number) =>
+      `يأخذ توريد في الحسبان آخر ${kept} أسئلة فقط من هذه المحادثة. سؤالك التالي لن يأخذ في الحسبان ${from === to ? `السؤال ${from}` : `الأسئلة من ${from} إلى ${to}`}:`,
+    hint: "لكي تبقى جميع الوقائع محسوبة، ابدأ محادثة جديدة وأعد ذكر الوقائع الأساسية في سؤالك.",
+    newChat: "محادثة جديدة",
+  },
+  en: {
+    title: "Note: limited conversation context",
+    body: (from: number, to: number, kept: number) =>
+      `Tawreed takes into account only the last ${kept} questions of this conversation. Your next question will no longer consider ${from === to ? `question ${from}` : `questions ${from} to ${to}`}:`,
+    hint: "To keep all the facts in view, start a new conversation and restate the key facts in your question.",
+    newChat: "New conversation",
+  },
+  fr: {
+    title: "Attention : contexte de conversation limité",
+    body: (from: number, to: number, kept: number) =>
+      `Tawreed ne tient compte que des ${kept} dernières questions de cette conversation. Votre prochaine question ne tiendra plus compte ${from === to ? `de la question ${from}` : `des questions ${from} à ${to}`} :`,
+    hint: "Pour garder tous les faits, commencez une nouvelle conversation et rappelez les faits essentiels dans votre question.",
+    newChat: "Nouvelle conversation",
+  },
+};
 const MAX_WAIT_MS = 18 * 60 * 1000;
 
 // Asks the agent in async mode: n8n replies at once with a jobId, then the answer is
@@ -59,7 +88,10 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
   const t = dict[lang];
   const sessionId = useRef("session-" + Date.now());
   const [messages, setMessages] = useState<Msg[]>([]);
+  // Questions the agent has answered in this conversation, oldest first: the agent's context.
+  const [answered, setAnswered] = useState<string[]>([]);
   const [input, setInput] = useState("");
+  const [helping, setHelping] = useState(false);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -80,6 +112,7 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
     const userMsg: Msg = { id: crypto.randomUUID(), sender: "user", text: val };
     setMessages((m) => [...m, userMsg]);
     setInput("");
+    setHelping(false);
     setSending(true);
 
     try {
@@ -104,6 +137,7 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
           docs: data.documents || [],
         },
       ]);
+      setAnswered((a) => [...a, val]);
     } catch (err) {
       setMessages((m) => [...m, { id: crypto.randomUUID(), sender: "bot", text: failureText[lang][reasonOf(err)] }]);
     } finally {
@@ -135,6 +169,7 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
           docs: data.documents || [],
         },
       ]);
+      setAnswered((a) => [...a, "🎤 Voice message"]);
     } catch (err) {
       console.error("[voice] upload failed", err);
       setMessages((m) => [
@@ -181,6 +216,23 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
     }
   }
 
+  // While the question helper is open, the send button and Enter send its text with the details.
+  const helperDraft = useRef<string | null>(null);
+  const setHelperDraft = useCallback((text: string | null) => { helperDraft.current = text; }, []);
+  const sendCurrent = () => send((helping && helperDraft.current) || input);
+
+  function newConversation() {
+    sessionId.current = "session-" + Date.now();
+    setAnswered([]);
+    setHelping(false);
+    setInput("");
+    setMessages([{ id: "init", sender: "bot", text: t.welcomeMsg }]);
+  }
+
+  // Questions the next one will no longer see (1-based): all but the last KEPT_QUESTIONS answered.
+  const dropTo = answered.length - KEPT_QUESTIONS;
+  const notice = contextNotice[lang as keyof typeof contextNotice] ?? contextNotice.en;
+
   function stopRecording() {
     const mr = mediaRecorderRef.current;
     if (mr && mr.state !== "inactive") mr.stop();
@@ -212,8 +264,20 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
           <div className="flex items-center gap-2">
             <img src={mofLogo} alt="Etimad" className="h-9 object-contain" />
           </div>
-          <div className="h-10 w-10 rounded-xl overflow-hidden ring-2 ring-white shadow-soft">
-            <img src={tawreedLogo} alt="Tawreed" className="w-full h-full object-contain" />
+          <div className="flex items-center gap-2">
+            <button
+              onClick={newConversation}
+              disabled={sending}
+              aria-label={lang === "ar" ? "مسح المحادثة" : lang === "fr" ? "Effacer" : "Clear"}
+              title={lang === "ar" ? "مسح المحادثة" : lang === "fr" ? "Effacer la conversation" : "Clear conversation"}
+              className="h-10 w-10 rounded-xl flex items-center justify-center bg-white/80 border border-white shadow-soft hover:shadow-glow active:scale-95 transition disabled:opacity-50 disabled:cursor-not-allowed"
+              style={{ color: "hsl(var(--etimad-dark-green))" }}
+            >
+              <Trash2 size={17} />
+            </button>
+            <div className="h-10 w-10 rounded-xl overflow-hidden ring-2 ring-white shadow-soft">
+              <img src={tawreedLogo} alt="Tawreed" className="w-full h-full object-contain" />
+            </div>
           </div>
         </div>
       </div>
@@ -264,15 +328,71 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
           </div>
         )}
 
+        {dropTo > 0 && !sending && (
+          <div className="max-w-4xl w-full mx-auto px-4 md:px-6 pb-3 fade-in" role="alert">
+            <div className="rounded-2xl border border-amber-300 bg-amber-50/95 px-4 py-3 shadow-soft text-amber-900 text-xs md:text-sm">
+              <div className="flex items-center gap-2 font-bold mb-1">
+                <AlertTriangle size={16} className="shrink-0" />
+                {notice.title}
+              </div>
+              <p className="leading-relaxed">{notice.body(1, dropTo, KEPT_QUESTIONS)}</p>
+              <ul className="list-disc ps-6 my-1.5 space-y-0.5">
+                {answered.slice(0, dropTo).map((q, i) => (
+                  <li key={i} className="truncate" title={q}>
+                    {i + 1}. {q.length > 90 ? q.slice(0, 90) + "…" : q}
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap items-center justify-between gap-2 mt-1">
+                <span className="leading-relaxed">{notice.hint}</span>
+                <button
+                  onClick={newConversation}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-amber-300 px-3 py-1.5 font-semibold hover:bg-amber-100 transition"
+                >
+                  <MessageSquarePlus size={14} />
+                  {notice.newChat}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="w-full border-t border-white/40 bg-gradient-to-t from-white/95 via-white/90 to-white/70 backdrop-blur-2xl">
+          {helping && (
+            <div className="max-w-4xl mx-auto px-4 md:px-6">
+              <QuestionHelper
+                url={REFINE_URL}
+                question={input}
+                conversation={recentTurns(messages)}
+                lang={lang}
+                onSend={send}
+                onDraft={setHelperDraft}
+                onClose={() => setHelping(false)}
+              />
+            </div>
+          )}
           <div className="max-w-4xl mx-auto px-4 md:px-6 pt-3 pb-2 flex items-center gap-2.5">
             <input
               value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && send(input)}
+              onChange={(e) => { setInput(e.target.value); setHelping(false); }}
+              onKeyDown={(e) => e.key === "Enter" && sendCurrent()}
               placeholder={t.placeholder}
-              className="flex-1 h-12 px-5 rounded-2xl border-2 border-white bg-white/90 outline-none focus:bg-white transition-all duration-300 text-sm md:text-base placeholder:text-muted-foreground"
+              className="flex-1 min-w-0 h-12 px-5 rounded-2xl border-2 border-white bg-white/90 outline-none focus:bg-white transition-all duration-300 text-sm md:text-base placeholder:text-muted-foreground"
             />
+
+            <button
+              onClick={() => setHelping(true)}
+              disabled={sending || !input.trim() || recording || helping}
+              aria-label={helperText[lang].button}
+              title={helperText[lang].button}
+              dir={lang === "ar" ? "rtl" : "ltr"}
+              className="h-12 shrink-0 rounded-2xl border-2 bg-white/90 border-white shadow-soft hover:shadow-glow active:scale-95 flex items-center justify-center gap-1.5 md:gap-2 px-2.5 md:px-3 text-sm font-medium transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+              style={{ color: "hsl(var(--etimad-light-green))" }}
+            >
+              <WandSparkles size={20} className="shrink-0" />
+              <span className="md:hidden text-xs">{helperText[lang].short}</span>
+              <span className="hidden md:inline">{helperText[lang].button}</span>
+            </button>
 
             <button
               onClick={recording ? stopRecording : startRecording}
@@ -290,7 +410,7 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
             </button>
 
             <button
-              onClick={() => send(input)}
+              onClick={sendCurrent}
               disabled={sending || !input.trim() || recording}
               aria-label={t.send}
               className="h-12 w-12 shrink-0 rounded-2xl border-2 bg-white/90 border-white shadow-soft hover:shadow-glow active:scale-95 flex items-center justify-center transition-all disabled:opacity-50 disabled:cursor-not-allowed"
@@ -358,7 +478,6 @@ function MessageBubble({ msg, lang, onSuggest }: { msg: Msg; lang: Lang; onSugge
   }
 
   const docs = (msg.docs || []).filter((d) => d.name && d.url && d.url !== "undefined");
-  const nextActions = getNextActions(lang);
 
   return (
     <div className={`flex ${align} fade-in`}>
@@ -387,16 +506,6 @@ function MessageBubble({ msg, lang, onSuggest }: { msg: Msg; lang: Lang; onSugge
               ))}
             </div>
           )}
-          {msg.id !== "init" && (
-            <div className="mt-4 pt-3 border-t border-border/60 flex flex-wrap gap-2">
-              <Button size="sm" variant="default" onClick={() => onSuggest(nextActions[0])} className="gap-1.5">
-                <ArrowRight size={14} className={lang === "ar" ? "rotate-180" : ""} /> {nextActions[0]}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => onSuggest(nextActions[1])} className="gap-1.5">
-                <Sparkles size={14} /> {nextActions[1]}
-              </Button>
-            </div>
-          )}
           {msg.retry && (
             <button onClick={msg.retry} className="mt-3 text-xs font-semibold underline flex items-center gap-1" style={{ color: "hsl(var(--etimad-light-green))" }}>
               <RefreshCw size={12} /> {lang === "ar" ? "إعادة المحاولة" : lang === "fr" ? "Réessayer" : "Retry"}
@@ -406,10 +515,4 @@ function MessageBubble({ msg, lang, onSuggest }: { msg: Msg; lang: Lang; onSugge
       </div>
     </div>
   );
-}
-
-function getNextActions(lang: Lang): [string, string] {
-  if (lang === "ar") return ["أخبرني المزيد", "أعطني مثالاً"];
-  if (lang === "fr") return ["En savoir plus", "Donnez-moi un exemple"];
-  return ["Tell me more", "Give me an example"];
 }

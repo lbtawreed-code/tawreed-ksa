@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Send, House, Sparkles, Mic, Square, FileText, RefreshCw, AlertTriangle, MessageSquarePlus, Trash2, WandSparkles } from "lucide-react";
+import { Send, House, Sparkles, Mic, Square, FileText, RefreshCw, AlertTriangle, MessageSquarePlus, Trash2, WandSparkles, Copy, Check } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import mascotFace from "@/assets/etimad-mascot.png";
@@ -97,13 +97,16 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const messagesEnd = useRef<HTMLDivElement>(null);
+  const feedRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMessages([{ id: "init", sender: "bot", text: t.welcomeMsg }]);
   }, [lang, t.welcomeMsg]);
 
   useEffect(() => {
-    messagesEnd.current?.scrollIntoView({ behavior: "smooth" });
+    // Scroll only the message list: scrollIntoView also moved the outer frame and slid the feed under the header.
+    const feed = feedRef.current;
+    if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
   }, [messages, sending]);
 
   async function send(text: string) {
@@ -241,8 +244,11 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
 
   return (
     <div className="relative flex min-h-screen h-[100dvh] flex-col overflow-hidden gradient-chat" dir={lang === "ar" ? "rtl" : "ltr"}>
-      <div className="orb" style={{ width: 320, height: 320, background: "hsl(var(--etimad-light-green))", top: -80, right: -80, opacity: 0.15 }} />
-      <div className="orb" style={{ width: 260, height: 260, background: "hsl(var(--etimad-teal))", bottom: -60, left: -60, opacity: 0.15, animationDelay: "3s" }} />
+      {/* The orbs sit in their own clipped layer: outside it they made the frame scrollable, and focusing the input slid the feed under the header. */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div className="orb" style={{ width: 320, height: 320, background: "hsl(var(--etimad-light-green))", top: -80, right: -80, opacity: 0.15 }} />
+        <div className="orb" style={{ width: 260, height: 260, background: "hsl(var(--etimad-teal))", bottom: -60, left: -60, opacity: 0.15, animationDelay: "3s" }} />
+      </div>
 
       {/* Watermark background layout */}
       <div className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center opacity-[0.06]">
@@ -283,7 +289,7 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
       </div>
 
       {/* Message Feed Viewport */}
-      <div className="relative z-10 flex-1 overflow-y-auto" style={{ paddingTop: 16, paddingBottom: 32 }}>
+      <div ref={feedRef} className="relative z-10 flex-1 overflow-y-auto" style={{ paddingTop: 16, paddingBottom: 32 }}>
         <div className="max-w-4xl mx-auto px-4 md:px-6 flex flex-col space-y-8">
           {messages.map((m) => (
             <MessageBubble key={m.id} msg={m} lang={lang} onSuggest={send} />
@@ -435,8 +441,67 @@ export function ChatInterface({ lang, onHome }: { lang: Lang; onHome: () => void
   );
 }
 
+const copyLabels: Record<Lang, { copy: string; copied: string }> = {
+  ar: { copy: "نسخ", copied: "تم النسخ!" },
+  fr: { copy: "Copier", copied: "Copié !" },
+  en: { copy: "Copy", copied: "Copied!" },
+};
+
+// Copies the answer with its formatting (HTML) and as plain text.
+function CopyAnswerButton({ contentRef, lang }: { contentRef: React.RefObject<HTMLDivElement | null>; lang: Lang }) {
+  const [copied, setCopied] = useState(false);
+  const labels = copyLabels[lang] || copyLabels.en;
+  const handleCopy = useCallback(async () => {
+    const element = contentRef.current;
+    if (!element) return;
+    const plainText = element.innerText;
+    try {
+      const isRtl = window.getComputedStyle(element).direction === "rtl";
+      const html = `<div dir="${isRtl ? "rtl" : "ltr"}" style="text-align: ${isRtl ? "right" : "left"}; font-family: sans-serif;">${element.innerHTML}</div>`;
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/plain": new Blob([plainText], { type: "text/plain" }),
+          "text/html": new Blob([html], { type: "text/html" }),
+        }),
+      ]);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(plainText);
+      } catch {
+        // Last resort where the clipboard API is not allowed: select the answer and copy the selection.
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        const ok = document.execCommand("copy");
+        selection?.removeAllRanges();
+        if (!ok) return;
+      }
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }, [contentRef]);
+
+  return (
+    <button
+      onClick={handleCopy}
+      title={copied ? labels.copied : labels.copy}
+      aria-label={labels.copy}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border shadow-soft backdrop-blur transition-all duration-200 ${
+        copied ? "bg-green-50 border-green-200 text-green-700" : "bg-white/90 border-white hover:shadow-glow"
+      }`}
+      style={copied ? undefined : { color: "hsl(var(--etimad-dark-green))" }}
+    >
+      {copied ? <Check size={14} /> : <Copy size={14} />}
+      <span className="hidden sm:inline">{copied ? labels.copied : labels.copy}</span>
+    </button>
+  );
+}
+
 function MessageBubble({ msg, lang, onSuggest }: { msg: Msg; lang: Lang; onSuggest: (text: string) => void }) {
   const isUser = msg.sender === "user";
+  const contentRef = useRef<HTMLDivElement>(null);
   const align = isUser
     ? lang === "ar" ? "justify-start" : "justify-end"
     : lang === "ar" ? "justify-end" : "justify-start";
@@ -478,13 +543,22 @@ function MessageBubble({ msg, lang, onSuggest }: { msg: Msg; lang: Lang; onSugge
   }
 
   const docs = (msg.docs || []).filter((d) => d.name && d.url && d.url !== "undefined");
+  const showCopy = !msg.retry && msg.id !== "init" && String(msg.text || "").trim().length > 0;
 
   return (
     <div className={`flex ${align} fade-in`}>
       <div className="flex items-end gap-3 max-w-[90%] w-full">
         <img src={mascotFace} alt="" className="h-9 w-9 rounded-full ring-2 ring-white object-cover shadow-md flex-shrink-0" />
-        <Card className="flex-1 glass-panel border border-gray-200 rounded-lg rounded-bl-sm px-5 py-4 shadow-soft">
-          <div dir={lang === "ar" ? "rtl" : "ltr"} className="chat-prose prose prose-sm max-w-none text-foreground/90 leading-relaxed flex flex-col">
+        <Card className="relative flex-1 min-w-0 glass-panel border border-gray-200 rounded-lg rounded-bl-sm px-5 py-4 shadow-soft">
+          {showCopy && (
+            /* Stays at the top of the visible part of the answer while it is scrolled. */
+            <div className="sticky top-2 z-20 h-0 flex justify-end pointer-events-none">
+              <div className="pointer-events-auto -mt-1">
+                <CopyAnswerButton contentRef={contentRef} lang={lang} />
+              </div>
+            </div>
+          )}
+          <div ref={contentRef} dir={lang === "ar" ? "rtl" : "ltr"} className={`chat-prose prose prose-sm max-w-none text-foreground/90 leading-relaxed flex flex-col ${showCopy ? (lang === "ar" ? "pl-10 sm:pl-24" : "pr-10 sm:pr-24") : ""}`}>
             <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
               {msg.text}
             </ReactMarkdown>
